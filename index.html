@@ -1,4 +1,3 @@
-
 <!DOCTYPE html>
 <html lang="es">
 <head>
@@ -39,6 +38,7 @@
     input, select { background: #070b10; color: #edf5f7; border: 2px solid #1f3142; padding: 12px; border-radius: 8px; font-size: 15px; width: 100%; }
     label.check-row { display: flex; align-items: center; gap: 10px; font-size: 14px; color: #a6b8c3; cursor: pointer; }
     label.check-row input { width: auto; }
+    #modalError { color: #ff8095; font-size: 14px; min-height: 18px; }
     
     /* Reproductor */
     #playerOverlay { position: fixed; inset: 0; background: #000; display: none; flex-direction: column; z-index: 50; }
@@ -85,7 +85,7 @@
       </select>
 
       <div id="m3uFields">
-        <input type="text" id="accUrl" placeholder="http://servidor.com" autocomplete="off" />
+        <input type="text" id="accUrl" placeholder="https://github.io" autocomplete="off" />
       </div>
 
       <div id="fileFields" style="display:none;">
@@ -100,10 +100,12 @@
 
       <label class="check-row" id="proxyRow">
         <input type="checkbox" id="useProxy" checked />
-        <span>Usar puente de compatibilidad (Recomendado para enlaces http://)</span>
+        <span>Usar puente de compatibilidad (Recomendado para http://)</span>
       </label>
 
-      <div style="display:flex; gap:10px; margin-top:6px;">
+      <div id="modalError"></div>
+
+      <div style="display:flex; gap:10px; margin-top:4px;">
         <button class="btn btn-accent" type="button" style="flex:1;" onclick="saveAccount()">Guardar y Cargar</button>
         <button class="btn" type="button" onclick="closeAccountModal()">Cancelar</button>
       </div>
@@ -122,7 +124,8 @@
 <script>
   let accounts = [];
   try {
-    accounts = JSON.parse(localStorage.getItem('iptv_gro_accounts') || '[]');
+    const rawSaved = JSON.parse(localStorage.getItem('iptv_gro_accounts') || '[]');
+    if (Array.isArray(rawSaved)) accounts = rawSaved;
   } catch (e) { accounts = []; }
 
   let activeAccount = accounts.length > 0 ? accounts[0] : null;
@@ -132,8 +135,10 @@
   let hls = null;
 
   function setStatus(msg) { document.getElementById('statusText').innerText = msg; }
+  function setModalError(msg) { document.getElementById('modalError').innerText = msg; }
 
   function openAccountModal() {
+    setModalError('');
     document.getElementById('accName').value = '';
     document.getElementById('accUrl').value = '';
     document.getElementById('accHost').value = '';
@@ -142,7 +147,10 @@
     document.getElementById('accountModal').classList.add('open');
   }
 
-  function closeAccountModal() { document.getElementById('accountModal').classList.remove('open'); }
+  function closeAccountModal() {
+    setModalError('');
+    document.getElementById('accountModal').classList.remove('open');
+  }
 
   function toggleAccFields() {
     const val = document.getElementById('accType').value;
@@ -150,41 +158,58 @@
     document.getElementById('fileFields').style.display = (val === 'file') ? 'block' : 'none';
     document.getElementById('xtreamFields').style.display = (val === 'xtream') ? 'flex' : 'none';
     document.getElementById('proxyRow').style.display = (val === 'file') ? 'none' : 'flex';
+    setModalError('');
   }
 
   function normalizeUrl(u) {
-    u = u.trim();
+    u = (u || '').trim();
     if (u && !/^https?:\/\//i.test(u)) u = 'http://' + u;
     return u.replace(/\/+$/, '');
   }
 
-  async function saveAccount() {
+  function persistAccounts() {
+    try {
+      const toSave = accounts.filter(a => a.type !== 'file');
+      localStorage.setItem('iptv_gro_accounts', JSON.stringify(toSave));
+    } catch (e) {}
+  }
+
+  function saveAccount() {
+    setModalError('');
     const type = document.getElementById('accType').value;
     const name = document.getElementById('accName').value.trim() || 'Lista IPTV';
     const proxy = document.getElementById('useProxy').checked;
 
     if (type === 'file') {
       const fileInput = document.getElementById('accFile');
-      if (!fileInput.files || !fileInput.files[0]) {
-        alert('Selecciona un archivo .m3u de tu dispositivo');
+      if (!fileInput.files || fileInput.files.length === 0) {
+        setModalError('Selecciona un archivo .m3u o .m3u8 primero.');
         return;
       }
-      const text = await fileInput.files[0].text();
-      const acc = { name, type: 'file', rawText: text, proxy: false };
-      accounts.push(acc);
-      try { localStorage.setItem('iptv_gro_accounts', JSON.stringify(accounts)); } catch(e){}
-      activeAccount = acc;
-      closeAccountModal();
-      switchSection('live');
+      const reader = new FileReader();
+      reader.onload = function(evt) {
+        const acc = { name: name, type: 'file', rawText: evt.target.result, proxy: false };
+        accounts.push(acc);
+        activeAccount = acc;
+        closeAccountModal();
+        switchSection('live');
+      };
+      reader.onerror = function() {
+        setModalError('No se pudo leer el archivo seleccionado.');
+      };
+      reader.readAsText(fileInput.files[0]);
       return;
     }
 
     if (type === 'm3u') {
       const url = normalizeUrl(document.getElementById('accUrl').value);
-      if (!url) { alert('Escribe o pega el enlace de tu lista M3U'); return; }
-      const acc = { name, type: 'm3u', url, proxy };
+      if (!url) {
+        setModalError('Escribe o pega el enlace de tu lista M3U.');
+        return;
+      }
+      const acc = { name: name, type: 'm3u', url: url, proxy: proxy };
       accounts.push(acc);
-      localStorage.setItem('iptv_gro_accounts', JSON.stringify(accounts));
+      persistAccounts();
       activeAccount = acc;
       closeAccountModal();
       switchSection('live');
@@ -192,17 +217,3 @@
     }
 
     if (type === 'xtream') {
-      const host = normalizeUrl(document.getElementById('accHost').value);
-      const user = document.getElementById('accUser').value.trim();
-      const pass = document.getElementById('accPass').value.trim();
-      if (!host || !user || !pass) { alert('Completa Host, Usuario y Contraseña'); return; }
-      const acc = { name, type: 'xtream', host, user, pass, proxy };
-      accounts.push(acc);
-      localStorage.setItem('iptv_gro_accounts', JSON.stringify(accounts));
-      activeAccount = acc;
-      closeAccountModal();
-      switchSection('live');
-    }
-  }
-
-  async function smartFetch(targetUrl, useProxy) {
